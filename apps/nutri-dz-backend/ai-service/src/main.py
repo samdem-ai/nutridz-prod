@@ -385,9 +385,11 @@ async def _jev_decision(state: list, questions: dict) -> dict:
         return r.json()
 
 
-async def _classify_dish_with_jev(image_bytes: bytes, mime: str) -> Optional[dict]:
+async def _classify_dish_with_jev(image_bytes: bytes, mime: str, candidates: Optional[List[str]] = None) -> Optional[dict]:
     """Cascade step tried before the full Gemini vision analysis: ask Jev to
-    pick the dish from NutriDz's closed list of known Algerian dishes.
+    pick the food from a closed list: the verified `foods` names the Java
+    backend sends as `candidates`, or the hardcoded Algerian dish list when
+    none are sent.
 
     Returns a detectedFoods-shaped dict (same shape as
     _analyze_image_structured) when Jev confidently names a known dish, or
@@ -399,11 +401,21 @@ async def _classify_dish_with_jev(image_bytes: bytes, mime: str) -> Optional[dic
         return None
     try:
         b64 = base64.b64encode(image_bytes).decode()
-        dish_criteria = {name: None for name in ALGERIAN_DISH_NUTRITION}
-        dish_criteria["autre"] = (
-            "Un plat qui n'est pas dans cette liste, un plat non-algerien, "
-            "une boisson, ou aucun aliment identifiable sur la photo."
-        )
+        if candidates:
+            # Opaque keys: DB names contain quotes and parentheses.
+            labels = {f"f{i}": name for i, name in enumerate(candidates)}
+            dish_criteria = dict(labels)
+            dish_criteria["autre"] = (
+                "Un aliment qui n'est pas dans cette liste, plusieurs aliments "
+                "differents, ou aucun aliment identifiable sur la photo."
+            )
+        else:
+            labels = {name: name for name in ALGERIAN_DISH_NUTRITION}
+            dish_criteria = {name: None for name in ALGERIAN_DISH_NUTRITION}
+            dish_criteria["autre"] = (
+                "Un plat qui n'est pas dans cette liste, un plat non-algerien, "
+                "une boisson, ou aucun aliment identifiable sur la photo."
+            )
         state = [
             "Photo d'un repas prise par un utilisateur de l'application NutriDz.",
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
@@ -412,8 +424,8 @@ async def _classify_dish_with_jev(image_bytes: bytes, mime: str) -> Optional[dic
             "dish": {
                 "type": "choice",
                 "instructions": (
-                    "Quel plat de cette liste est visible sur la photo ? Si ce "
-                    "n'est pas l'un de ces plats, ou en cas de doute, choisis 'autre' "
+                    "Quel aliment de cette liste est visible sur la photo ? Si ce "
+                    "n'est pas l'un d'eux, ou en cas de doute, choisis 'autre' "
                     "plutot que de deviner."
                 ),
                 "criteria": dish_criteria,
@@ -433,28 +445,30 @@ async def _classify_dish_with_jev(image_bytes: bytes, mime: str) -> Optional[dic
         dish = dish_answer.get("choice")
         confidence = dish_answer.get("confidence") or 0
 
-        if not dish or dish == "autre" or dish not in ALGERIAN_DISH_NUTRITION or confidence < JEV_CONFIDENCE_THRESHOLD:
+        if not dish or dish == "autre" or dish not in labels or confidence < JEV_CONFIDENCE_THRESHOLD:
             logger.info(f"Jev cascade: no confident match (dish={dish!r}, confidence={confidence}) — falling back to Gemini")
             return None
 
-        base = ALGERIAN_DISH_NUTRITION[dish]
+        name = labels[dish]
+        # A DB name carries no nutrition here: the Java backend fills it from the foods row.
+        base = ALGERIAN_DISH_NUTRITION.get(name.lower(), {"name": name, "defaultPortionGrams": 250})
         portion_score = answers.get("portion", {}).get("score")
         multiplier = 1.0
         if isinstance(portion_score, (int, float)):
             level = _JEV_PORTION_LEVELS[min(2, max(0, round(portion_score)))]
             multiplier = _JEV_PORTION_MULTIPLIER[level]
 
-        logger.info(f"Jev cascade: matched '{dish}' at confidence {confidence:.2f} — skipping Gemini")
+        logger.info(f"Jev cascade: matched '{name}' at confidence {confidence:.2f} — skipping Gemini")
         return {
             "detectedFoods": [{
-                "name": base["name"],
-                "nameAr": base["nameAr"],
+                "name": name if candidates else base["name"],
+                "nameAr": base.get("nameAr"),
                 "confidence": round(float(confidence), 2),
-                "caloriesPer100g": base["caloriesPer100g"],
-                "proteinPer100g": base["proteinPer100g"],
-                "carbsPer100g": base["carbsPer100g"],
-                "fatPer100g": base["fatPer100g"],
-                "nutritionalScore": base["nutritionalScore"],
+                "caloriesPer100g": base.get("caloriesPer100g"),
+                "proteinPer100g": base.get("proteinPer100g"),
+                "carbsPer100g": base.get("carbsPer100g"),
+                "fatPer100g": base.get("fatPer100g"),
+                "nutritionalScore": base.get("nutritionalScore"),
                 "estimatedPortionGrams": round(base["defaultPortionGrams"] * multiplier),
             }],
             "advice": "",
@@ -565,10 +579,11 @@ async def _analyze_image_with_cascade(
     image_bytes: bytes,
     mime: str,
     user_ctx: Optional[UserContext] = None,
+    candidates: Optional[List[str]] = None,
 ) -> dict:
     """Entry point for both image-analysis endpoints: try the Jev cascade
     first (no-op unless JEV_ENABLED), fall back to the Gemini vision call."""
-    jev_result = await _classify_dish_with_jev(image_bytes, mime)
+    jev_result = await _classify_dish_with_jev(image_bytes, mime, candidates)
     if jev_result is not None:
         return jev_result
     return await _analyze_image_structured(image_bytes, mime, user_ctx)
@@ -579,6 +594,7 @@ class ImageAnalysisRequest(BaseModel):
     imageBase64: str
     mimeType: Optional[str] = "image/jpeg"
     userContext: Optional[UserContext] = None
+    candidateFoods: Optional[List[str]] = None
 
 
 @app.post("/ai/analyze-food-image")
@@ -587,6 +603,7 @@ async def analyze_food_image_json(request: ImageAnalysisRequest):
         img_bytes = base64.b64decode(request.imageBase64)
         result = await _analyze_image_with_cascade(
             img_bytes, request.mimeType or "image/jpeg", request.userContext,
+            request.candidateFoods,
         )
         return result
     except Exception as e:

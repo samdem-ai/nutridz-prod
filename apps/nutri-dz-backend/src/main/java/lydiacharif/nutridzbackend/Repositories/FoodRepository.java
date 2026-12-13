@@ -121,6 +121,15 @@ public class FoodRepository {
         return 3;
     }
 
+    public List<String> findVerifiedNames() {
+        return dslContext.select(field("name", String.class))
+                .from(table(TABLE))
+                .where(field("verified").eq(1))
+                .orderBy(field("name").asc())
+                .limit(300)
+                .fetch(field("name", String.class));
+    }
+
     public List<Food> findByCategory(FoodCategory category) {
         Result<Record> result = dslContext.select()
                 .from(table(TABLE))

@@ -53,6 +53,7 @@ public class AiController {
             payload.put("imageBase64", base64Image);
             payload.put("mimeType", image.getContentType() != null ? image.getContentType() : "image/jpeg");
             payload.put("userContext", buildUserContext(user));
+            payload.put("candidateFoods", foodRepository.findVerifiedNames());
 
             Map response = webClient.post()
                     .uri(aiServiceUrl + "/ai/analyze-food-image")

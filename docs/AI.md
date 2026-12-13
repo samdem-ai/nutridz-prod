@@ -87,8 +87,10 @@ Off by default (`JEV_ENABLED=false`). When on, `_classify_dish_with_jev()` in
 `ai-service/src/main.py` runs before the Gemini vision call on every meal
 photo: it asks Jev (TypeSafe's decision model, reached through OpenRouter's
 `/api/alpha/decisions` endpoint, same `OPENROUTER_API_KEY`) to pick the dish
-from NutriDz's closed list of known Algerian dishes (`ALGERIAN_DISH_NUTRITION`)
-plus `"autre"`, and to score the portion size.
+from a closed list plus `"autre"`, and to score the portion size. The list is
+the verified `foods` names the Java backend sends as `candidateFoods` (up to
+300, nutrition then comes from the DB row); without it, the hardcoded
+`ALGERIAN_DISH_NUTRITION` list is used.
 
 - **Confident match** (`dish != "autre"` and `confidence >= JEV_CONFIDENCE_THRESHOLD`,
   default 0.8): returns the dish's nutrition straight from
